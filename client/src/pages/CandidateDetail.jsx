@@ -34,9 +34,12 @@ export default function CandidateDetail() {
   const [stageNote, setStageNote] = useState('');
   const [showStageInput, setShowStageInput] = useState(false);
   const [pendingStage, setPendingStage] = useState(null);
+  const [cvFiles, setCvFiles] = useState([]);
+  const [cvUploading, setCvUploading] = useState(false);
 
   const load = () => {
     api.getCandidate(id).then(c => { setCandidate(c); setLoading(false); }).catch(() => setLoading(false));
+    api.getCVFiles(id).then(setCvFiles).catch(() => {});
   };
 
   useEffect(() => { load(); }, [id]);
@@ -89,6 +92,29 @@ export default function CandidateDetail() {
     await api.deleteCandidate(id);
     showToast('Candidate deleted');
     navigate('/candidates');
+  };
+
+  const handleCVAttach = async (file) => {
+    if (!file) return;
+    if (!file.name.match(/\.(pdf|docx|doc)$/i)) { showToast('Only PDF or Word files', 'error'); return; }
+    setCvUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('cv', file);
+      await api.attachCV(id, fd);
+      showToast('CV attached');
+      api.getCVFiles(id).then(setCvFiles).catch(() => {});
+    } catch (err) { showToast(err.message || 'Upload failed', 'error'); }
+    setCvUploading(false);
+  };
+
+  const handleDeleteCV = async (fileId) => {
+    if (!window.confirm('Delete this file?')) return;
+    try {
+      await api.deleteCVFile(fileId);
+      showToast('File deleted');
+      api.getCVFiles(id).then(setCvFiles).catch(() => {});
+    } catch { showToast('Delete failed', 'error'); }
   };
 
   if (loading) return <div className="loading">Loading…</div>;
@@ -335,6 +361,41 @@ export default function CandidateDetail() {
                     </div>
                   ))}
                 </div>
+              )}
+            </div>
+
+            {/* CV Attachments */}
+            <div className="card" style={{ marginTop: 16 }}>
+              <div className="form-section-title" style={{ marginBottom: 14 }}>
+                Attached CVs
+                <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-body)', textTransform: 'none', letterSpacing: 0, fontWeight: 400 }}>
+                  {cvFiles.length} file{cvFiles.length !== 1 ? 's' : ''}
+                </span>
+              </div>
+              <label style={{
+                display: 'block', border: '2px dashed var(--border)', borderRadius: 8,
+                padding: '16px', textAlign: 'center', cursor: 'pointer',
+                marginBottom: 12, background: 'var(--surface)', transition: 'all 0.15s',
+                color: 'var(--text-muted)', fontSize: 13
+              }}>
+                <input type="file" accept=".pdf,.docx,.doc" style={{ display: 'none' }}
+                  onChange={e => handleCVAttach(e.target.files[0])} />
+                {cvUploading ? '⏳ Uploading…' : '+ Attach PDF or Word CV'}
+              </label>
+              {cvFiles.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--text-dim)', textAlign: 'center', padding: '8px 0' }}>No CVs attached yet</div>
+              ) : (
+                cvFiles.map(f => (
+                  <div key={f.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+                    <span style={{ fontSize: 18 }}>{f.filename.endsWith('.pdf') ? '📄' : '📝'}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.filename}</div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{new Date(f.uploaded_at).toLocaleDateString('en-ZA')}</div>
+                    </div>
+                    <a href={api.downloadURL(f.id)} download={f.filename} className="btn btn-ghost btn-sm" style={{ fontSize: 11 }}>Download</a>
+                    <button onClick={() => handleDeleteCV(f.id)} style={{ background: 'none', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', fontSize: 16 }}>×</button>
+                  </div>
+                ))
               )}
             </div>
           </div>

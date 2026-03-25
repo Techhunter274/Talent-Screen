@@ -1,9 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { useToast } from '../App';
 
-// Options from the PDF form
 const GENDER_OPTS = ['Male', 'Female', 'Non-Binary', 'Prefer not to say'];
 const RACE_OPTS = ['African', 'Coloured', 'Indian', 'White'];
 const PROVINCE_OPTS = ['Eastern Cape', 'Free State', 'Gauteng', 'KwaZulu-Natal', 'Limpopo', 'Mpumalanga', 'Northern Cape', 'North West', 'Western Cape'];
@@ -15,7 +14,6 @@ const BENEFITS_OPTS = ['Medical Aid', 'Pension', 'Group Life Cover', 'None of th
 const BU_OPTS = ['HR', 'Risk', 'Finance', 'Credit', 'Engineering', 'PLM', 'Data'];
 const SOURCE_OPTS = ['LinkedIn', 'Job Board (Success factors)', 'Referral', 'Agency', 'Pnet Partner', 'Other'];
 
-// Compact radio group
 function RadioGroup({ options, value, onChange, name }) {
   return (
     <div className="radio-group">
@@ -29,7 +27,6 @@ function RadioGroup({ options, value, onChange, name }) {
   );
 }
 
-// Multi-select checkbox group
 function CheckGroup({ options, value = [], onChange }) {
   const toggle = (opt) => {
     const next = value.includes(opt) ? value.filter(v => v !== opt) : [...value, opt];
@@ -60,12 +57,17 @@ export default function CandidateForm() {
   const isEdit = Boolean(id);
   const navigate = useNavigate();
   const showToast = useToast();
+  const dropRef = useRef(null);
 
   const [form, setForm] = useState({ ...BLANK });
   const [customFields, setCustomFields] = useState({});
   const [customDefs, setCustomDefs] = useState([]);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(isEdit);
+  const [cvFile, setCvFile] = useState(null);
+  const [cvParsing, setCvParsing] = useState(false);
+  const [cvDragging, setCvDragging] = useState(false);
+  const [cvParseError, setCvParseError] = useState('');
 
   useEffect(() => {
     api.getFields().then(f => setCustomDefs(f)).catch(() => {});
@@ -86,21 +88,74 @@ export default function CandidateForm() {
   const set = (field) => (val) => setForm(prev => ({ ...prev, [field]: val }));
   const setInput = (field) => (e) => set(field)(e.target.value);
 
-  const handleSubmit = async (e) => {
+  const handleCVFile = async (file) => {
+    if (!file) return;
+    const ok = file.name.match(/\.(pdf|docx|doc)$/i);
+    if (!ok) { showToast('Only PDF and Word files are supported', 'error'); return; }
+    setCvFile(file);
+    setCvParseError('');
+    setCvParsing(true);
+    showToast('Parsing CV with AI…');
+    try {
+      const fd = new FormData();
+      fd.append('cv', file);
+      const result = await api.parseCV(fd);
+      if (result.parsed?.error) {
+        setCvParseError(result.parsed.error);
+        showToast('CV uploaded but AI parsing unavailable', 'error');
+      } else {
+        const p = result.parsed;
+        setForm(prev => ({
+          ...prev,
+          name: p.name || prev.name,
+          email: p.email || prev.email,
+          linkedin_url: p.linkedin_url || prev.linkedin_url,
+          location: p.location || prev.location,
+          current_company: p.current_company || prev.current_company,
+          years_experience: p.years_experience || prev.years_experience,
+          education: p.education || prev.education,
+          roles_considered: p.roles_considered || prev.roles_considered,
+          general_notes: p.general_notes || prev.general_notes,
+        }));
+        showToast('✓ CV parsed — form populated! Review and complete the remaining fields.');
+      }
+    } catch (err) {
+      setCvParseError(err.message);
+      showToast('CV parse failed: ' + err.message, 'error');
+    }
+    setCvParsing(false);
+  };
+
+  const handleDrop = (e) => {
     e.preventDefault();
+    setCvDragging(false);
+    handleCVFile(e.dataTransfer.files[0]);
+  };
+
+  const handleSubmit = async (e) => {
+    e?.preventDefault();
     if (!form.name.trim()) { showToast('Candidate name is required', 'error'); return; }
     setSaving(true);
     try {
       const payload = { ...form, customFields };
+      let candidateId = id;
       if (isEdit) {
         await api.updateCandidate(id, payload);
         showToast('Candidate updated successfully');
-        navigate(`/candidates/${id}`);
       } else {
         const result = await api.createCandidate(payload);
+        candidateId = result.id;
         showToast('Candidate screened successfully');
-        navigate(`/candidates/${result.id}`);
       }
+      // Attach CV if one was dropped
+      if (cvFile && candidateId) {
+        try {
+          const fd = new FormData();
+          fd.append('cv', cvFile);
+          await api.attachCV(candidateId, fd);
+        } catch { /* non-fatal */ }
+      }
+      navigate(`/candidates/${candidateId}`);
     } catch (err) {
       showToast(err.message || 'Failed to save', 'error');
     }
@@ -114,7 +169,7 @@ export default function CandidateForm() {
       <div className="page-header">
         <div className="page-header-left">
           <h2>{isEdit ? 'Edit Screening' : 'New Candidate Screening'}</h2>
-          <p>{isEdit ? `Updating ${form.name}` : 'Complete all required fields to screen a candidate'}</p>
+          <p>{isEdit ? `Updating ${form.name}` : 'Drop a CV to auto-fill, or complete the form manually'}</p>
         </div>
         <div style={{ display: 'flex', gap: 10 }}>
           <button className="btn btn-ghost" onClick={() => navigate(-1)}>Cancel</button>
@@ -127,7 +182,48 @@ export default function CandidateForm() {
       <div className="page-body">
         <form onSubmit={handleSubmit} style={{ maxWidth: 900 }}>
 
-          {/* SECTION: Personal Information */}
+          {/* CV DROP ZONE */}
+          <div
+            ref={dropRef}
+            onDragOver={(e) => { e.preventDefault(); setCvDragging(true); }}
+            onDragLeave={() => setCvDragging(false)}
+            onDrop={handleDrop}
+            style={{
+              border: `2px dashed ${cvDragging ? 'var(--accent)' : cvFile ? 'var(--accent-green)' : 'var(--border)'}`,
+              borderRadius: 12,
+              padding: '28px 24px',
+              textAlign: 'center',
+              background: cvDragging ? 'var(--accent-dim)' : cvFile ? 'var(--accent-green-dim)' : 'var(--card)',
+              transition: 'all 0.15s',
+              marginBottom: 28,
+              cursor: 'pointer',
+            }}
+            onClick={() => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.pdf,.docx,.doc'; inp.onchange = e => handleCVFile(e.target.files[0]); inp.click(); }}
+          >
+            {cvParsing ? (
+              <div>
+                <div style={{ fontSize: 28, marginBottom: 8 }}>⏳</div>
+                <div style={{ fontWeight: 600, color: 'var(--accent)' }}>AI is reading the CV…</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>Extracting candidate details</div>
+              </div>
+            ) : cvFile ? (
+              <div>
+                <div style={{ fontSize: 28, marginBottom: 8 }}>✅</div>
+                <div style={{ fontWeight: 600, color: 'var(--accent-green)' }}>{cvFile.name}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                  {cvParseError ? <span style={{ color: 'var(--accent-amber)' }}>{cvParseError}</span> : 'Form populated from CV — review and complete below'}
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div style={{ fontSize: 28, marginBottom: 8 }}>📄</div>
+                <div style={{ fontWeight: 600, color: 'var(--text)' }}>Drop CV here to auto-fill the form</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>PDF or Word (.pdf, .docx) · Click to browse · Powered by AI</div>
+              </div>
+            )}
+          </div>
+
+          {/* ① Personal Information */}
           <div className="form-section">
             <div className="form-section-title">① Personal Information</div>
             <div className="form-grid">
@@ -136,22 +232,21 @@ export default function CandidateForm() {
                 <input className="form-input" value={form.name} onChange={setInput('name')} placeholder="Full name" />
               </div>
               <div className="form-group">
-                <label className="form-label required">Email Address</label>
+                <label className="form-label">Email Address</label>
                 <input className="form-input" type="email" value={form.email} onChange={setInput('email')} placeholder="candidate@email.com" />
               </div>
               <div className="form-group col-span-2">
-                <label className="form-label">LinkedIn URL <span style={{ color: 'var(--text-dim)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>(optional)</span></label>
+                <label className="form-label">LinkedIn URL</label>
                 <input className="form-input" value={form.linkedin_url} onChange={setInput('linkedin_url')} placeholder="https://linkedin.com/in/username" />
               </div>
             </div>
-
             <div className="form-group">
               <label className="form-label">Gender</label>
               <RadioGroup options={GENDER_OPTS} value={form.gender} onChange={set('gender')} name="gender" />
             </div>
           </div>
 
-          {/* SECTION: Demographics */}
+          {/* ② Demographics */}
           <div className="form-section">
             <div className="form-section-title">② Demographics & Location</div>
             <div className="form-group">
@@ -168,7 +263,7 @@ export default function CandidateForm() {
             </div>
           </div>
 
-          {/* SECTION: Education & Experience */}
+          {/* ③ Education */}
           <div className="form-section">
             <div className="form-section-title">③ Education & Experience</div>
             <div className="form-group">
@@ -181,7 +276,7 @@ export default function CandidateForm() {
             </div>
           </div>
 
-          {/* SECTION: Employment */}
+          {/* ④ Employment */}
           <div className="form-section">
             <div className="form-section-title">④ Current Employment</div>
             <div className="form-group">
@@ -190,7 +285,7 @@ export default function CandidateForm() {
             </div>
             <div className="form-group">
               <label className="form-label required">Reason for Leaving & Motivation</label>
-              <textarea className="form-textarea" style={{ minHeight: 100 }} value={form.reason_for_leaving} onChange={setInput('reason_for_leaving')} placeholder="Explain their reason for leaving and motivation for this role…" />
+              <textarea className="form-textarea" style={{ minHeight: 100 }} value={form.reason_for_leaving} onChange={setInput('reason_for_leaving')} placeholder="Explain reason for leaving and motivation…" />
             </div>
             <div className="form-group">
               <label className="form-label required">Notice Period</label>
@@ -198,7 +293,7 @@ export default function CandidateForm() {
             </div>
           </div>
 
-          {/* SECTION: Compensation */}
+          {/* ⑤ Compensation */}
           <div className="form-section">
             <div className="form-section-title">⑤ Compensation</div>
             <div className="form-grid">
@@ -212,12 +307,12 @@ export default function CandidateForm() {
               </div>
             </div>
             <div className="form-group">
-              <label className="form-label required">Current Employment Benefits</label>
+              <label className="form-label required">Current Benefits</label>
               <CheckGroup options={BENEFITS_OPTS} value={form.benefits} onChange={set('benefits')} />
             </div>
           </div>
 
-          {/* SECTION: Role Information */}
+          {/* ⑥ Role */}
           <div className="form-section">
             <div className="form-section-title">⑥ Role Information</div>
             <div className="form-group">
@@ -226,25 +321,25 @@ export default function CandidateForm() {
             </div>
             <div className="form-group">
               <label className="form-label required">Role(s) Considered</label>
-              <textarea className="form-textarea" value={form.roles_considered} onChange={setInput('roles_considered')} placeholder="List the positions this candidate is being considered for…" />
+              <textarea className="form-textarea" value={form.roles_considered} onChange={setInput('roles_considered')} placeholder="Positions this candidate is being considered for…" />
             </div>
             <div className="form-group">
-              <label className="form-label">General Notes <span style={{ color: 'var(--text-dim)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>(optional)</span></label>
-              <textarea className="form-textarea" value={form.general_notes} onChange={setInput('general_notes')} placeholder="Any additional comments or observations…" />
+              <label className="form-label">General Notes</label>
+              <textarea className="form-textarea" value={form.general_notes} onChange={setInput('general_notes')} placeholder="Additional comments or observations…" />
             </div>
           </div>
 
-          {/* SECTION: Internal Information */}
+          {/* ⑦ Internal */}
           <div className="form-section">
             <div className="form-section-title">⑦ Internal Information</div>
             <div className="form-grid">
               <div className="form-group">
-                <label className="form-label required">TAS</label>
-                <input className="form-input" value={form.tas} onChange={setInput('tas')} placeholder="TAS reference (if applicable)" />
+                <label className="form-label">TAS</label>
+                <input className="form-input" value={form.tas} onChange={setInput('tas')} placeholder="TAS reference" />
               </div>
               <div className="form-group">
-                <label className="form-label required">TSS</label>
-                <input className="form-input" value={form.tss} onChange={setInput('tss')} placeholder="TSS reference (if applicable)" />
+                <label className="form-label">TSS</label>
+                <input className="form-input" value={form.tss} onChange={setInput('tss')} placeholder="TSS reference" />
               </div>
             </div>
             <div className="form-group">
@@ -260,12 +355,12 @@ export default function CandidateForm() {
             {form.source === 'Agency' && (
               <div className="form-group">
                 <label className="form-label">Agency Name</label>
-                <input className="form-input" value={form.agency_name} onChange={setInput('agency_name')} placeholder="Agency submitting this candidate" />
+                <input className="form-input" value={form.agency_name} onChange={setInput('agency_name')} placeholder="Agency name" />
               </div>
             )}
           </div>
 
-          {/* SECTION: Custom Fields */}
+          {/* ⑧ Custom Fields */}
           {customDefs.length > 0 && (
             <div className="form-section">
               <div className="form-section-title">⑧ Additional Fields</div>
@@ -275,26 +370,15 @@ export default function CandidateForm() {
                   {field.field_type === 'textarea' ? (
                     <textarea className="form-textarea" value={customFields[field.field_key] || ''} onChange={e => setCustomFields(prev => ({ ...prev, [field.field_key]: e.target.value }))} />
                   ) : field.field_type === 'select' && field.options?.length ? (
-                    <RadioGroup
-                      options={field.options}
-                      value={customFields[field.field_key] || ''}
-                      onChange={v => setCustomFields(prev => ({ ...prev, [field.field_key]: v }))}
-                      name={field.field_key}
-                    />
+                    <RadioGroup options={field.options} value={customFields[field.field_key] || ''} onChange={v => setCustomFields(prev => ({ ...prev, [field.field_key]: v }))} name={field.field_key} />
                   ) : (
-                    <input
-                      className="form-input"
-                      type={field.field_type === 'number' ? 'number' : 'text'}
-                      value={customFields[field.field_key] || ''}
-                      onChange={e => setCustomFields(prev => ({ ...prev, [field.field_key]: e.target.value }))}
-                    />
+                    <input className="form-input" type={field.field_type === 'number' ? 'number' : 'text'} value={customFields[field.field_key] || ''} onChange={e => setCustomFields(prev => ({ ...prev, [field.field_key]: e.target.value }))} />
                   )}
                 </div>
               ))}
             </div>
           )}
 
-          {/* Submit */}
           <div style={{ display: 'flex', gap: 12, paddingTop: 8 }}>
             <button type="submit" className="btn btn-primary btn-lg" disabled={saving}>
               {saving ? 'Saving…' : (isEdit ? 'Update Candidate' : '✓ Save Screening')}

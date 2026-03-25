@@ -193,3 +193,20 @@ router.post('/:id/stage', (req, res) => {
 });
 
 module.exports = router;
+
+// DELETE bulk — delete multiple candidates
+router.delete('/bulk', (req, res) => {
+  try {
+    const { ids } = req.body;
+    if (!ids || !ids.length) return res.status(400).json({ error: 'No IDs provided' });
+    const placeholders = ids.map(() => '?').join(',');
+    db.prepare(`DELETE FROM candidate_custom_values WHERE candidate_id IN (${placeholders})`).run(...ids);
+    db.prepare(`DELETE FROM candidate_notes WHERE candidate_id IN (${placeholders})`).run(...ids);
+    db.prepare(`DELETE FROM candidate_stage_history WHERE candidate_id IN (${placeholders})`).run(...ids);
+    db.prepare(`DELETE FROM candidate_files WHERE candidate_id IN (${placeholders})`).run(...ids);
+    db.prepare(`DELETE FROM candidates WHERE id IN (${placeholders})`).run(...ids);
+    res.json({ message: `Deleted ${ids.length} candidates` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
